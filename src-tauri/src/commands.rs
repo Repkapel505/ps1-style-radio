@@ -99,7 +99,8 @@ fn photo(app: AppHandle, data: String) -> &'static str {
 /// Окно сообщает только о том, что видно ему одному. Фото, сон и прятки программа считает сама
 #[tauri::command(async)]
 fn act(app: AppHandle, what: String) {
-    if matches!(what.as_str(), "repairs" | "turns" | "stares") || what.starts_with("model:") || what.starts_with("wreck:") {
+    let games = ["repairs", "turns", "stares", "notes", "pets", "stations", "shakes", "drums", "twangs", "mercies", "flakes", "carols"];
+    if games.contains(&what.as_str()) || what.starts_with("model:") || what.starts_with("wreck:") {
         app::act(&app, &what);
     }
 }

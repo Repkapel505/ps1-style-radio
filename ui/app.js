@@ -1,12 +1,14 @@
 // Связывает музыку, обои и сцену.
 import { createScene } from './scene.js';
 import { createBeat } from './beat.js';
+import { createStrokes } from './gestures.js';
 import { drawIcon } from './icons.js';
 import { createListener } from './listen.js';
 import { loadImage, makePalette } from './palette.js';
 import { drawPhoto, FRAME } from './photo.js';
 import { createStatic } from './static.js';
 import { createText, translatePage } from './text.js';
+import { createTuning } from './tuning.js';
 
 const $ = (id) => document.getElementById(id);
 const { radio } = window;
@@ -38,13 +40,23 @@ let sessions = [];
 let picked = null; // 'spotify' | 'browser' | null = радио решает само
 let notice = null;
 let noticeTimer;
+let noticeUntil = 0;
 
 // Сообщение вместо названия трека, на несколько секунд
 function notify(text, lasts = 5000) {
   clearTimeout(noticeTimer);
   notice = text;
+  noticeUntil = Date.now() + lasts;
   render();
   noticeTimer = setTimeout(() => { notice = null; render(); }, lasts);
+}
+// То же, но сначала даёт договорить: предмет часто выдают прямо посреди другого сообщения
+function notifyLater(text) {
+  const wait = Math.max(0, noticeUntil - Date.now());
+  noticeUntil = Date.now() + wait + 5000;
+  // Крутят ручку: на месте текста сила сигнала, ждём, пока отпустят
+  const tell = () => { if (tuning.at() === null) notify(text); else setTimeout(tell, 500); };
+  if (wait) setTimeout(tell, wait); else tell();
 }
 
 // Своё радио ставим по выбору, иначе берём то, что звучит
@@ -90,6 +102,7 @@ function say(text) {
 
 // ---------- Смена трека ----------
 let lastTrack = null;
+let partying = false; // идёт первый час года
 function watchTrack(session) {
   if (!session?.title) return; // между треками плеер на миг отдаёт пустое название
   const track = `${session.id}|${session.title}|${session.artist}`;
@@ -108,6 +121,7 @@ const WHISPERS = Object.keys(start.texts).filter((key) => key.startsWith('whispe
 function catchSignal() {
   if (air.strange()) return;
   const lasts = air.signal();
+  noticeUntil = Date.now() + lasts;
   clearTimeout(noticeTimer);
   document.body.classList.add('signal');
   notice = t(WHISPERS[Math.floor(Math.random() * WHISPERS.length)]);
@@ -132,6 +146,7 @@ async function showCover() {
 }
 
 function describe(session) {
+  if (partying) return `${t('newYear').split('\n')[0]}\n${session?.playing ? session.title : t('newYear').split('\n')[1]}`;
   if (!session) {
     return picked === 'spotify' ? t('silentSpotify')
       : picked === 'browser' && mac ? t('silentMusic')
@@ -145,10 +160,10 @@ function describe(session) {
 function render() {
   const session = current();
   watchTrack(session);
-  say(notice ?? describe(session));
+  if (tuning.at() !== null && !tuning.caught()) showSignal(); else say(notice ?? describe(session));
   // В мини-режиме текста нет, поэтому название трека живёт в заголовке
   const mini = document.body.classList.contains('mini');
-  $('heading').textContent = mini ? session?.title || t('radio') : sleepLeft ? t('sleepHeading', { minutes: sleepLeft }) : t('radio');
+  $('heading').textContent = mini && tuning.caught() && notice ? notice.replace('\n', ' ') : mini && partying ? t('newYear').split('\n')[0] : mini ? session?.title || t('radio') : sleepLeft ? t('sleepHeading', { minutes: sleepLeft }) : t('radio');
   document.body.classList.toggle('playing', Boolean(session?.playing));
   for (const key of document.querySelectorAll('[data-command]')) key.disabled = !session;
   const source = session ? (isSpotify(session) ? 'spotify' : 'browser') : picked;
@@ -257,6 +272,37 @@ async function dress(wallpaper, announce) {
   if (announce && wallpaper) notify(t('newWallpaper', { title: wallpaper.system ? t('desktop') : wallpaper.title ?? t('untitled') }));
 }
 
+// ---------- Вторая ручка: поиск станций ----------
+const STATIONS = Object.keys(start.texts).filter((key) => key.startsWith('station.'));
+const CAROLS = Object.keys(start.texts).filter((key) => key.startsWith('carol.'));
+const tuning = createTuning();
+let lastStation = null;
+let carol = true; // в праздники первая же станция праздничная, дальше через одну
+// Пока ручка в руке, вместо трека видно силу сигнала: на слух под музыку станцию не найти
+function showSignal() {
+  clearInterval(typing);
+  const bars = Math.round(tuning.near() * 10);
+  shown = t(tuning.close() ? 'tuningLock' : 'tuning', { bars: `[${'#'.repeat(bars)}${'.'.repeat(10 - bars)}]` });
+  if ($('text').textContent !== shown) $('text').textContent = shown;
+  if (document.body.classList.contains('mini')) $('heading').textContent = shown.split('\n')[1];
+}
+function tune(dt) {
+  if (tuning.at() === null) return;
+  if (tuning.step(dt)) {
+    // Одну и ту же передачу два раза подряд не крутим
+    const festive = bag.festive && carol;
+    if (bag.festive) carol = !carol;
+    const others = (festive ? CAROLS : STATIONS).filter((key) => key !== lastStation);
+    lastStation = others[Math.floor(Math.random() * others.length)];
+    notify(t(lastStation), 6000);
+    air.play(festive ? 'carol' : 'station');
+    radio.act('stations');
+    if (festive) radio.act('carols');
+  }
+  if (!tuning.caught()) showSignal();
+  air.search(tuning.near());
+}
+
 // ---------- Фото на память ----------
 $('photo').onclick = async () => {
   $('photo').disabled = true; // двойной клик сделал бы два снимка
@@ -276,6 +322,30 @@ $('photo').onclick = async () => {
       : saved === 'clipboard' ? t('photoClipboard') : t('photoFailed'));
 };
 
+// ---------- Новый год ----------
+// Весь первый час года: поздравление вместо подписи, а из динамиков вместо нот летят ракеты
+const isNewYear = (date) => date.getMonth() === 0 && date.getDate() === 1 && date.getHours() === 0;
+// Полночь ждём каждый кадр. Открыл окно посреди этого часа: большой салют тоже будет
+function newYear(date) {
+  const now = isNewYear(date);
+  if (now === partying) return now;
+  partying = now;
+  if (now) {
+    scene.celebrate(25, () => air.play('bang'));
+    notify(t('newYear'), 15000);
+  } else render();
+  return now;
+}
+// Утром первого января радио с похмелья
+const hangover = (date) => date.getMonth() === 0 && date.getDate() === 1 && date.getHours() >= 6 && date.getHours() < 12;
+let groaned = 0;
+function groan() {
+  if (!hangover(new Date()) || Date.now() - groaned < 12000) return;
+  groaned = Date.now();
+  air.play('groan');
+  notify(t(`hangover.${1 + Math.floor(Math.random() * 3)}`));
+}
+
 // ---------- Инвентарь ----------
 let bag = start.progress;
 let looking = null; // предмет, про который сейчас текст
@@ -292,7 +362,7 @@ function drawBag() {
   for (const item of start.items) {
     const open = bag.unlocked.includes(item.id);
     const button = $(`item-${item.id}`);
-    button.hidden = Boolean(item.secret) && !open; // о секретах молчим
+    button.hidden = !open && Boolean(item.secret || (item.festive && !bag.festive)) || Boolean(item.festive && !bag.festive); // о секретах молчим, новогоднее после праздников убираем
     button.setAttribute('aria-pressed', String(bag.worn.includes(item.id)));
     button.setAttribute('aria-label', open ? nameOf(item) : t('itemLocked'));
     const ctx = button.firstChild.getContext('2d');
@@ -305,7 +375,7 @@ function drawBag() {
 
 function openBag(open) {
   if (open) openJournal(false);
-  $('bag').hidden = !open;
+  $('bag').hidden = $('festive').hidden = !open;
   $('text').hidden = open;
   $('bagButton').setAttribute('aria-pressed', String(open));
   if (open) $('bagButton').classList.remove('fresh');
@@ -320,7 +390,7 @@ for (const item of start.items) {
   button.append(icon);
   button.onmouseenter = button.onfocus = () => { looking = item; drawBag(); };
   button.onclick = () => radio.wear(item.id); // закрытые предметы главный процесс не наденет
-  $('items').append(button);
+  $(item.festive ? 'festive' : 'items').append(button);
 }
 $('bagButton').onclick = () => openBag($('bag').hidden);
 
@@ -332,7 +402,7 @@ radio.onProgress((data) => {
   if (!data.fresh.length) return;
   const names = start.items.filter((item) => data.fresh.includes(item.id)).map(nameOf);
   if ($('bag').hidden) $('bagButton').classList.add('fresh');
-  notify(t('itemFound', { names: names.join(', ') }));
+  notifyLater(t('itemFound', { names: names.join(', ') }));
 });
 
 // ---------- Дневник эфира ----------
@@ -451,23 +521,32 @@ scene.run((dt) => {
   const session = current();
   const playing = Boolean(session?.playing);
   // На паузе не качаем: в колонках могут быть звуки игры или Discord
-  const noise = air.amount();
   const dark = isNight();
+  const date = new Date();
+  const midnight = newYear(date);
+  tune(dt);
+  const tuned = tuning.at();
+  // Мимо станции эфир шумит, в спокойном режиме только звуком
+  const noise = Math.max(air.amount(), tuned === null || settings.calm ? 0 : 0.4 * (1 - tuning.near()));
   document.body.classList.toggle('night', dark);
   drawSnow(noise);
   // Своё шипение за музыку не считаем
-  const moves = beat(playing && noise === 0 ? listen() : null, dt);
-  return { noise, dark, signal: air.strange(), playing, progress: progress(session), volume: volumeOf(session) ?? 0, dj: Boolean(playing && session.dj), sleeping: Boolean(session && !playing), ...modesOf(session), ...moves };
+  const moves = beat(playing && noise === 0 && (tuned === null || tuning.near() === 1) ? listen() : null, dt);
+  return { noise, tuned, dark, festive: bag.festive, newYear: midnight, hangover: hangover(date), signal: air.strange(), playing, progress: progress(session), volume: volumeOf(session) ?? 0, dj: Boolean(playing && session.dj), sleeping: Boolean(session && !playing), ...modesOf(session), ...moves };
 });
 
 scene.setVisible(!hidden);
-radio.onVisible((on) => { hidden = !on; scene.setVisible(on); });
+radio.onVisible((on) => {
+  hidden = !on;
+  scene.setVisible(on);
+  if (!on) { tuning.stop(); air.search(null); render(); } // спрятали с ручкой в руке: шум не должен остаться
+});
 
 // Новичку рассказываем, что тут к чему, пока радио не услышит первый трек.
 // Начал бить радио: замолкаем, чтобы не перебивать сообщения об ударах
 let guiding = true;
 function guide() {
-  const lines = [t('guide.spin'), t('guide.knob'), t('guide.bag')];
+  const lines = [t('guide.spin'), t('guide.knob'), t('guide.touch'), t('guide.bag')];
   if (!current()?.playing) lines.unshift(t(mac ? 'guide.musicMac' : 'guide.music'));
   const next = () => {
     if (!guiding || bag.values.bolt > 0 || !lines.length) return;
@@ -517,38 +596,78 @@ $('quit').onclick = () => radio.quit();
 
 const stage = $('stage');
 let grabbedAt = null;
-let onKnob = false;
+let held = null; // за что взялись: 'volume', 'tuner', 'note' (уже поймана) или 'body'
+let petted = false; // словами радио благодарит раз за запуск, дальше только сердечками
+const petting = createStrokes({ length: 20, within: 700, times: 5 });
+const shaking = createStrokes({ length: 40, within: 300, times: 5 });
 let moved = 0; // сколько проехала мышь: чуть-чуть значит тычок
 stage.onpointerdown = (event) => {
   stage.setPointerCapture(event.pointerId);
   grabbedAt = { x: event.clientX, y: event.clientY };
   moved = 0;
-  onKnob = scene.overKnob(event.clientX, event.clientY);
-  if (!onKnob) scene.grab.start();
+  const part = scene.partAt(event.clientX, event.clientY);
+  held = ['volume', 'tuner', 'note'].includes(part) ? part : 'body';
+  // Нота улетает, поэтому ловим на нажатии, а не на отпускании
+  if (held === 'note' && scene.catchNote(event.clientX, event.clientY)) { air.play('note'); radio.act('notes'); }
+  if (held === 'tuner') { guiding = false; openBag(false); tuning.start(progress(current())); }
+  if (part === 'flake' && scene.catchFlake(event.clientX, event.clientY)) {
+    air.play('flake');
+    radio.act('flakes');
+    moved = 5; // это была снежинка, а не удар по корпусу
+  }
+  if (held === 'body') { scene.grab.start(); if (part && part !== 'flake') groan(); }
 };
+function stroke(event) {
+  const part = scene.partAt(event.clientX, event.clientY);
+  if (part) stage.dataset.part = part; else delete stage.dataset.part;
+  if (!part || part === 'flake' || !petting(event.movementX, event.timeStamp)) return;
+  const broken = scene.pet(event.clientX, event.clientY);
+  air.play('pet');
+  radio.act('pets');
+  if (broken) { radio.act('mercies'); notify(t('petBroken')); } else if (!petted) notify(t('pet'));
+  petted = true;
+}
 stage.onpointermove = (event) => {
   if (!grabbedAt) {
-    stage.classList.toggle('on-knob', scene.overKnob(event.clientX, event.clientY));
+    stroke(event);
     return;
   }
   const [dx, dy] = [event.clientX - grabbedAt.x, event.clientY - grabbedAt.y];
   moved += Math.abs(dx) + Math.abs(dy);
-  if (onKnob) changeVolume((dx - dy) / 150); // вверх и вправо громче
-  else scene.grab.move(dx, dy);
+  if (held === 'volume') changeVolume((dx - dy) / 150); // вверх и вправо громче
+  if (held === 'tuner') tuning.turn((dx - dy) / 400); // медленнее громкости: станцию надо нащупать
+  if (held === 'body') {
+    scene.grab.move(dx, dy);
+    if (shaking(dx, event.timeStamp)) {
+      scene.rattle();
+      air.play('shake');
+      radio.act('shakes');
+      notify(t('shake'));
+    }
+  }
   grabbedAt = { x: event.clientX, y: event.clientY };
 };
-// Короткий клик по корпусу это удар. От пятнадцати радио разваливается, ещё семь его чинят
+// Короткий клик: динамик бухает, антенна звенит, безделушка отзывается. По корпусу это удар. От пятнадцати радио разваливается, ещё семь его чинят
 stage.onpointerup = (event) => {
-  if (!grabbedAt || onKnob || moved >= 5) return;
+  if (!grabbedAt || held !== 'body' || moved >= 5) return;
+  const touched = scene.touch(event.clientX, event.clientY);
+  if (!touched) return;
+  guiding = false;
+  if (touched.part === 'drum') { air.play(touched.index ? 'drum2' : 'drum'); radio.act('drums'); return; }
+  if (touched.part === 'antenna') { air.play('antenna'); radio.act('twangs'); return; }
+  if (touched.part === 'toy') { air.play(touched.toy); return; }
   const result = scene.poke(event.clientX, event.clientY);
   if (!result) return;
-  guiding = false;
   air.knock(result === 'broken' ? 1 : 0.25);
   if (result === 'warning') notify(t('hit.warning'));
   if (result === 'broken') notify(t('hit.broken'), 8000);
   if (result === 'fixed') notify(t('hit.fixed'));
 };
-stage.onlostpointercapture = () => { grabbedAt = null; if (!onKnob) scene.grab.end(); };
+stage.onlostpointercapture = () => {
+  grabbedAt = null;
+  if (held === 'body') scene.grab.end();
+  if (held === 'tuner') { tuning.stop(); air.search(null); render(); }
+};
 // Тачпад шлёт много мелких событий, поэтому копим их до одного щелчка колёсика
 let rolled = 0;
 $('panel').addEventListener('wheel', (event) => {

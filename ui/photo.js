@@ -70,12 +70,13 @@ export function drawPhoto({ frame, image, cover, colors, dark, title, artist, ic
   ctx.fillText(shorten(ctx, artist, width), left, top + 63);
 
   const icon = new OffscreenCanvas(9, 9);
-  const side = icons.length > 8 ? 27 : 45; // много вещей: рисуем мельче и в два ряда, чтобы не наехать на подпись
+  // Много вещей: рисуем мельче и рядами, чтобы не наехать на подпись
+  const [side, row] = icons.length > 18 ? [18, 15] : icons.length > 8 ? [27, 9] : [45, 9];
   icons.forEach((map, i) => {
     const small = icon.getContext('2d');
     small.clearRect(0, 0, 9, 9);
     drawIcon(small, map);
-    ctx.drawImage(icon, left + (i % 9) * side * 1.2, top + COVER - side - Math.floor(i / 9) * side * 1.2, side, side);
+    ctx.drawImage(icon, left + (i % row) * side * 1.2, top + COVER - side - Math.floor(i / row) * side * 1.2, side, side);
   });
   ctx.fillStyle = colors['--dim'];
   ctx.textAlign = 'right';

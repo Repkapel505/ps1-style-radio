@@ -79,7 +79,10 @@ svg { width: 18px; height: 18px; fill: currentColor; shape-rendering: crispEdges
 }
 .stage { overflow: hidden; cursor: grab; touch-action: none; }
 .stage:active { cursor: grabbing; }
-.stage.on-knob { cursor: ns-resize; }
+/* Курсор подсказывает, что под ним: ручки крутят, остальное нажимают */
+.stage[data-part='volume'] { cursor: ns-resize; }
+.stage[data-part='tuner'] { cursor: ew-resize; }
+.stage:is([data-part='note'], [data-part='flake'], [data-part='toy'], [data-part='drum'], [data-part='antenna']) { cursor: pointer; }
 #backdrop { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
 .stage { position: relative; }
 #snow { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; image-rendering: pixelated; }
@@ -96,10 +99,14 @@ svg { width: 18px; height: 18px; fill: currentColor; shape-rendering: crispEdges
 /* Инвентарь: два ряда предметов и описание под ними */
 .bag { margin: 6px 6px 0; overflow: hidden; }
 .bag[hidden], .text[hidden] { display: none; }
-#items { display: grid; grid-template-columns: repeat(10, 1fr); gap: 1px 2px; }
+#items { display: grid; grid-template-columns: repeat(15, 22px); justify-content: space-between; row-gap: 1px; }
 .item { min-width: 0; height: 22px; border: 2px solid; border-color: var(--dark-edge) var(--light-edge) var(--light-edge) var(--dark-edge); background: var(--deep); }
 .item[aria-pressed='true'] { border-color: var(--accent); background: var(--light-edge); }
 .item canvas { display: block; width: 18px; height: 18px; margin: auto; image-rendering: pixelated; }
+/* Новогодние вещи висят столбиком на стене слева от радио, поверх сцены */
+.festive { position: absolute; z-index: 1; left: 10px; top: 36px; display: grid; gap: 1px; }
+.festive[hidden], .reading .festive, .mini .festive { display: none; }
+.festive .item { width: 22px; }
 #about { padding: 0 2px; white-space: pre-line; }
 #lock { margin: -4px 8px 0 0; color: var(--dim); }
 #lock.open { display: none; }

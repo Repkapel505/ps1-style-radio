@@ -8,6 +8,9 @@ use std::sync::LazyLock;
 const COUNT_AFTER: f64 = 30.0; // трек засчитан, если звучал хотя бы 30 секунд
 const MAX_STEP: f64 = 10.0; // после сна компьютера не приписываем часы
 
+// Красят одно и то же место: надел один, другой снимается
+const RIVALS: [[&str; 2]; 4] = [["gold", "galaxy"], ["chrome", "neon"], ["santa", "ears"], ["tree", "nightcap"]];
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Item {
     pub id: String,
@@ -15,6 +18,9 @@ pub struct Item {
     need: f64,
     #[serde(default)]
     secret: bool,
+    /// Новогодний: выдаётся и виден только в праздники
+    #[serde(default)]
+    festive: bool,
     icon: Vec<String>,
 }
 pub static ITEMS: LazyLock<Vec<Item>> = LazyLock::new(|| serde_json::from_str(include_str!("../../data/items.json")).expect("data/items.json"));
@@ -38,11 +44,55 @@ pub struct Data {
     pub shuffled: u32,       // треки, сыгранные вразброс
     pub loops: u32,          // сколько раз подряд крутили один трек
     pub djs: u32,            // сколько раз говорил диджей
+    pub notes: u32,          // поймали мышкой ноту
+    pub pets: u32,           // погладили
+    pub stations: u32,       // нашли станцию второй ручкой
+    pub shakes: u32,         // потрясли
+    pub drums: u32,          // стукнули по динамику
+    pub twangs: u32,         // щёлкнули по антенне
+    pub mercies: u32,        // погладили разбитое
     pub models: Vec<String>, // какие корпуса видели
     pub wrecks: Vec<String>, // какие корпуса разбили
+    pub xmas: Xmas,
     pub last_day: Option<String>,
     pub unlocked: Vec<String>,
     pub worn: Vec<String>,
+}
+
+/// Что сделали за одни праздники. Каждую зиму счёт начинается с нуля
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Xmas {
+    pub winter: i32, // год, в котором эта зима началась
+    pub tracks: u32,
+    pub seconds: f64,
+    pub days: Vec<String>, // дни, когда звучала музыка
+    pub flakes: u32,
+    pub shakes: u32,
+    pub carols: u32,       // нашли праздничную станцию
+    pub midnights: u32,    // играли в новогоднюю ночь
+}
+
+/// Праздники с 20 декабря по 14 января: год, в котором началась зима. В остальные дни None
+pub fn winter_of(now: &DateTime<Local>) -> Option<i32> {
+    match (now.month(), now.day()) {
+        (12, 20..) => Some(now.year()),
+        (1, ..=14) => Some(now.year() - 1),
+        _ => None,
+    }
+}
+
+/// Новогодняя ночь: час до полуночи и час после
+fn is_new_year(now: &DateTime<Local>) -> bool {
+    matches!((now.month(), now.day(), now.hour()), (12, 31, 23) | (1, 1, 0))
+}
+
+fn is_festive(id: &str) -> bool {
+    ITEMS.iter().any(|i| i.festive && i.id == id)
+}
+
+fn are_rivals(a: &str, b: &str) -> bool {
+    a != b && RIVALS.iter().any(|pair| pair.contains(&a) && pair.contains(&b))
 }
 
 /// night: с какого часа, до какого; умеет и через полночь, например [22, 6]
@@ -68,11 +118,28 @@ pub struct Progress {
     looping: Option<f64>, // длина трека, если он стоит на повторе
     laps: f64,            // сколько кругов он так прошёл
     dj_talks: bool,
+    festive: bool, // сейчас праздники
 }
 
 impl Progress {
     pub fn new(data: Data) -> Self {
         Progress { data, ..Default::default() }
+    }
+
+    /// Сверяется с календарём. true: праздники начались или кончились, окну пора это узнать
+    pub fn look_at_calendar(&mut self, now: &DateTime<Local>) -> bool {
+        let winter = winter_of(now);
+        if let Some(winter) = winter {
+            if self.data.xmas.winter != winter {
+                self.data.xmas = Xmas { winter, ..Default::default() };
+            }
+        }
+        std::mem::replace(&mut self.festive, winter.is_some()) != winter.is_some()
+    }
+
+    // После праздников новогодние вещи прячем, но не отнимаем: через год вернутся
+    fn hidden(&self, id: &str) -> bool {
+        !self.festive && is_festive(id)
     }
 
     fn value(&self, stat: &str) -> f64 {
@@ -93,18 +160,50 @@ impl Progress {
             "shuffled" => d.shuffled.into(),
             "loops" => d.loops.into(),
             "djs" => d.djs.into(),
+            "notes" => d.notes.into(),
+            "pets" => d.pets.into(),
+            "stations" => d.stations.into(),
+            "shakes" => d.shakes.into(),
+            "drums" => d.drums.into(),
+            "twangs" => d.twangs.into(),
+            "mercies" => d.mercies.into(),
             "models" => d.models.len() as f64,
             "wrecks" => d.wrecks.len() as f64,
+            "xmasTracks" => d.xmas.tracks.into(),
+            "xmasSeconds" => d.xmas.seconds,
+            "xmasDays" => d.xmas.days.len() as f64,
+            "flakes" => d.xmas.flakes.into(),
+            "xmasShakes" => d.xmas.shakes.into(),
+            "carols" => d.xmas.carols.into(),
+            "midnights" => d.xmas.midnights.into(),
             _ => 0.0,
         }
     }
 
     /// Новые предметы сразу надеваются
     fn check(&mut self) -> Vec<String> {
-        let fresh: Vec<String> = ITEMS.iter().filter(|i| !self.data.unlocked.contains(&i.id) && self.value(&i.stat) >= i.need).map(|i| i.id.clone()).collect();
+        let fresh: Vec<String> = ITEMS.iter().filter(|i| !self.hidden(&i.id) && !self.data.unlocked.contains(&i.id) && self.value(&i.stat) >= i.need).map(|i| i.id.clone()).collect();
         self.data.unlocked.extend(fresh.clone());
-        self.data.worn.extend(fresh.clone());
+        for id in &fresh {
+            self.put_on(id);
+        }
         fresh
+    }
+
+    fn put_on(&mut self, id: &str) {
+        // Новогодняя вещь обычную не снимает, а только заслоняет: после праздников та снова на месте.
+        // Спрятанную до следующей зимы тоже не трогаем
+        let festive = is_festive(id);
+        let worn = std::mem::take(&mut self.data.worn);
+        self.data.worn = worn.into_iter().filter(|other| other != id && (!are_rivals(id, other) || (festive && !is_festive(other)) || self.hidden(other))).collect();
+        self.data.worn.push(id.to_string());
+    }
+
+    /// Что сейчас видно на радио
+    fn shown(&self) -> Vec<String> {
+        let worn = &self.data.worn;
+        let covered = |id: &str| !is_festive(id) && worn.iter().any(|other| is_festive(other) && !self.hidden(other) && are_rivals(id, other));
+        worn.iter().filter(|id| !self.hidden(id) && !covered(id)).cloned().collect()
     }
 
     /// Режимы плеера, вызывать перед listen. looping: длина трека, если он стоит на повторе
@@ -123,6 +222,7 @@ impl Progress {
 
     /// Вызывается, пока играет музыка. Возвращает id новых предметов
     pub fn listen(&mut self, track: &str, elapsed: f64, night: Option<[u32; 2]>, now: DateTime<Local>) -> Vec<String> {
+        self.look_at_calendar(&now);
         let step = elapsed.clamp(0.0, MAX_STEP);
         self.data.seconds += step;
         if is_night(night, now.hour()) {
@@ -148,9 +248,20 @@ impl Progress {
         if before < COUNT_AFTER && self.heard >= COUNT_AFTER {
             self.data.tracks += 1;
             self.data.shuffled += u32::from(self.shuffle);
+            self.data.xmas.tracks += u32::from(self.festive);
         }
 
         let today = day_of(&now);
+        if self.festive {
+            let xmas = &mut self.data.xmas;
+            xmas.seconds += step;
+            if !xmas.days.contains(&today) {
+                xmas.days.push(today.clone());
+            }
+            if is_new_year(&now) {
+                xmas.midnights = 1;
+            }
+        }
         if self.data.last_day.as_deref() != Some(&today) {
             let yesterday = now.date_naive().checked_sub_days(Days::new(1)).map(|d| format!("{}-{}-{}", d.year(), d.month(), d.day()));
             self.data.streak = if self.data.last_day == yesterday { self.data.streak + 1 } else { 1 };
@@ -169,8 +280,14 @@ impl Progress {
 
     /// Что сделали с радио: "repairs", "photos", "model:tv" или "wreck:tv". Незнакомое пропускаем
     pub fn act(&mut self, what: &str) -> Vec<String> {
+        if what == "shakes" && self.festive {
+            self.data.xmas.shakes = self.data.xmas.shakes.saturating_add(1);
+        }
         let d = &mut self.data;
         let count = match what {
+            "flakes" | "carols" if !self.festive => return Vec::new(),
+            "flakes" => &mut d.xmas.flakes,
+            "carols" => &mut d.xmas.carols,
             "repairs" => &mut d.repairs,
             "turns" => &mut d.turns,
             "photos" => &mut d.photos,
@@ -178,6 +295,13 @@ impl Progress {
             "hides" => &mut d.hides,
             "stares" => &mut d.stares,
             "djs" => &mut d.djs,
+            "notes" => &mut d.notes,
+            "pets" => &mut d.pets,
+            "stations" => &mut d.stations,
+            "shakes" => &mut d.shakes,
+            "drums" => &mut d.drums,
+            "twangs" => &mut d.twangs,
+            "mercies" => &mut d.mercies,
             _ => {
                 let (list, model) = match what.split_once(':') {
                     Some(("model", model)) => (&mut d.models, model),
@@ -202,18 +326,20 @@ impl Progress {
 
     /// Надевает или снимает. Закрытый предмет надеть нельзя
     pub fn toggle(&mut self, id: &str) {
-        if !self.data.unlocked.iter().any(|x| x == id) {
+        if self.hidden(id) || !self.data.unlocked.iter().any(|x| x == id) {
             return;
         }
-        match self.data.worn.iter().position(|x| x == id) {
-            Some(at) => { self.data.worn.remove(at); }
-            None => self.data.worn.push(id.to_string()),
+        if self.shown().iter().any(|x| x == id) {
+            self.data.worn.retain(|x| x != id);
+        } else {
+            self.put_on(id);
         }
     }
 
     pub fn view(&self, fresh: &[String]) -> Value {
         let values: serde_json::Map<String, Value> = ITEMS.iter().map(|i| (i.id.clone(), self.value(&i.stat).into())).collect();
-        json!({ "unlocked": self.data.unlocked, "worn": self.data.worn, "values": values, "fresh": fresh })
+        let unlocked: Vec<&String> = self.data.unlocked.iter().filter(|id| !self.hidden(id)).collect();
+        json!({ "unlocked": unlocked, "worn": self.shown(), "values": values, "fresh": fresh, "festive": self.festive })
     }
 }
 
@@ -312,6 +438,109 @@ mod tests {
     }
 
     #[test]
+    fn games_with_the_radio_give_items() {
+        for (what, times, item) in [("notes", 30, "duck"), ("pets", 15, "ears"), ("stations", 5, "ufo"), ("shakes", 5, "stars"), ("drums", 100, "neon"), ("twangs", 25, "flag"), ("mercies", 1, "hearts")] {
+            let mut p = Progress::default();
+            assert!((1..times).all(|_| p.act(what).is_empty()), "{what}: рано");
+            assert_eq!(p.act(what), [item]);
+        }
+    }
+
+    #[test]
+    fn rivals_replace_each_other() {
+        let mut p = Progress::default();
+        p.data.unlocked = vec!["gold".into(), "galaxy".into(), "bolt".into()];
+        for id in ["bolt", "gold", "galaxy"] {
+            p.toggle(id);
+        }
+        assert_eq!(p.data.worn, ["bolt", "galaxy"]);
+        p.toggle("gold");
+        assert_eq!(p.data.worn, ["bolt", "gold"]);
+        p.toggle("gold");
+        assert_eq!(p.data.worn, ["bolt"], "снял: соперник сам не возвращается");
+    }
+
+    #[test]
+    fn winter_holidays() {
+        let at = |year, month, d, hour| Local.with_ymd_and_hms(year, month, d, hour, 0, 0).unwrap();
+        for (now, winter) in [(at(2026, 12, 19, 23), None), (at(2026, 12, 20, 0), Some(2026)), (at(2027, 1, 14, 23), Some(2026)), (at(2027, 1, 15, 0), None), (at(2027, 7, 1, 12), None)] {
+            assert_eq!(winter_of(&now), winter, "{now}");
+        }
+
+        // До праздников старые заслуги и снежинки не считаются
+        let mut p = Progress::default();
+        p.look_at_calendar(&at(2026, 12, 19, 12));
+        (0..20).for_each(|_| { p.act("flakes"); p.act("shakes"); p.act("carols"); });
+        assert_eq!((p.data.xmas.flakes, p.data.xmas.shakes, p.data.xmas.carols), (0, 0, 0));
+        assert!(p.look_at_calendar(&at(2026, 12, 20, 0)), "праздник начался");
+        assert!(!p.look_at_calendar(&at(2026, 12, 20, 1)));
+        for (what, times, item) in [("flakes", 12, "mandarin"), ("shakes", 10, "globe"), ("carols", 1, "tree")] {
+            assert!((1..times).all(|_| p.act(what).is_empty()), "{what}: рано");
+            assert_eq!(p.act(what), [item]);
+        }
+        // Пять дней, двадцать треков, три часа
+        let mut fresh = Vec::new();
+        for d in 21..=25 {
+            for track in 0..4 {
+                for _ in 0..54 {
+                    fresh.extend(p.listen(&format!("{d}-{track}"), 10.0, NIGHT, at(2026, 12, d, 12)));
+                }
+            }
+        }
+        assert!(["garland", "santa", "snowman"].iter().all(|id| fresh.contains(&id.to_string())), "{fresh:?}");
+        assert!(!p.data.worn.contains(&"nightcap".to_string()));
+
+        // После праздников вещи спрятаны, но не потеряны
+        assert!(p.look_at_calendar(&at(2027, 1, 15, 0)), "праздник кончился");
+        let view = p.view(&[]);
+        assert_eq!(view["festive"], false);
+        for list in ["worn", "unlocked"] {
+            assert!(!view[list].as_array().unwrap().iter().any(|id| ["santa", "tree", "globe"].contains(&id.as_str().unwrap())), "{list}");
+        }
+        let worn = p.data.worn.clone();
+        p.toggle("santa");
+        assert_eq!(p.data.worn, worn);
+        // Через год вещи на месте, а счёт новый
+        assert!(p.look_at_calendar(&at(2027, 12, 20, 9)));
+        assert!(p.view(&[])["worn"].as_array().unwrap().iter().any(|id| id == "santa"));
+        assert_eq!((p.data.xmas.winter, p.data.xmas.tracks, p.data.xmas.flakes), (2027, 0, 0));
+    }
+
+    #[test]
+    fn festive_things_give_the_place_back() {
+        let at = |year, month, d| Local.with_ymd_and_hms(year, month, d, 12, 0, 0).unwrap();
+        let mut p = Progress::default();
+        p.data.unlocked = vec!["ears".into(), "santa".into(), "bolt".into()];
+        p.look_at_calendar(&at(2026, 12, 25));
+        p.toggle("ears");
+        p.toggle("santa");
+        assert_eq!(p.shown(), ["santa"]);
+        // После праздников ушки снова на месте, их можно снять и надеть, колпак ждёт зимы
+        p.look_at_calendar(&at(2027, 1, 15));
+        assert_eq!(p.shown(), ["ears"]);
+        p.toggle("ears");
+        assert!(p.shown().is_empty());
+        p.toggle("ears");
+        assert_eq!(p.shown(), ["ears"]);
+        p.look_at_calendar(&at(2027, 12, 20));
+        assert_eq!(p.shown(), ["santa"]);
+        // В праздники ушки можно вернуть и самому, тогда колпак снимется
+        p.toggle("ears");
+        assert_eq!(p.shown(), ["ears"]);
+        p.toggle("santa");
+        p.toggle("santa");
+        assert_eq!(p.shown(), ["ears"]);
+    }
+
+    #[test]
+    fn new_year_night_gives_sparkler() {
+        let at = |year, month, d, hour| Local.with_ymd_and_hms(year, month, d, hour, 30, 0).unwrap();
+        for (now, given) in [(at(2026, 12, 31, 22), false), (at(2026, 12, 31, 23), true), (at(2027, 1, 1, 0), true), (at(2027, 1, 1, 1), false), (at(2026, 12, 30, 23), false)] {
+            assert_eq!(Progress::default().listen("a", 5.0, NIGHT, now).contains(&"sparkler".to_string()), given, "{now}");
+        }
+    }
+
+    #[test]
     fn modes_give_items() {
         let mut p = Progress::default();
         listen(&mut p, "a", 40);
@@ -362,7 +591,8 @@ mod tests {
 
     #[test]
     fn every_item_can_be_earned() {
-        let known = ["tracks", "seconds", "nightSeconds", "wallpapers", "bestStreak", "signals", "repairs", "turns", "photos", "naps", "hides", "stares", "shuffled", "loops", "djs", "models", "wrecks"];
+        let known = ["tracks", "seconds", "nightSeconds", "wallpapers", "bestStreak", "signals", "repairs", "turns", "photos", "naps", "hides", "stares", "shuffled", "loops", "djs", "notes", "pets", "stations", "shakes", "drums", "twangs", "mercies", "models", "wrecks",
+            "xmasTracks", "xmasSeconds", "xmasDays", "flakes", "xmasShakes", "carols", "midnights"];
         for item in ITEMS.iter() {
             assert!(known.contains(&item.stat.as_str()) && item.need > 0.0, "{}", item.id);
         }

@@ -188,6 +188,10 @@ fn start_clock(app: AppHandle) {
                 windows_ui::remember_top(&app);
             }
             windows_ui::save_place(&app, false);
+            let holiday = radio(&app).progress.look_at_calendar(&chrono::Local::now());
+            if holiday {
+                reward(&app, &[]);
+            }
             if second % 5 == 0 {
                 count_listening(&app, counted.elapsed().as_secs_f64());
                 counted = Instant::now();
@@ -335,7 +339,11 @@ pub fn run() {
                 sessions: Vec::new(),
                 covers: HashMap::new(),
                 wallpaper: None,
-                progress: Progress::new(store.load("progress.json")),
+                progress: {
+                    let mut progress = Progress::new(store.load("progress.json"));
+                    progress.look_at_calendar(&chrono::Local::now());
+                    progress
+                },
                 journal: Journal { entries: store.load("journal.json") },
                 sleep: Sleep::default(),
                 sleep_shown: 0,

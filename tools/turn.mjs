@@ -1,5 +1,5 @@
 // Стенд: крутит радио на полный круг по одному градусу и ищет мерцание. Только Windows, нужен Edge.
-// node tools/turn.mjs <имя картинки> "model=player&worn=all&view=full&bass=0.9&tilt=0.5&broken=1"
+// node tools/turn.mjs <имя картинки> "model=player&worn=all&view=full&bass=0.9&tilt=0.5&broken=1&festive=1"
 // worn: предметы через запятую или all. view: mini (по умолчанию) или full. Картинка ложится в shots/:
 // сверху радио, под ним карта. Красное: пиксель моргнул туда-обратно, жёлтое: моргал много раз.
 // Нужна папка build/ui/vendor, её делает node tools/ui.js
